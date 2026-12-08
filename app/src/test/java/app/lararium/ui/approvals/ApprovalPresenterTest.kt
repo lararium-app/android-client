@@ -128,9 +128,17 @@ class ApprovalPresenterTest {
     }
 
     @Test
-    fun details_nullValueShowsDash() {
-        val p = ApprovalPresenter.present(card(tool = "t", review = """{"note":null}"""))
-        assertEquals(listOf(DetailRow("Note", "\u2014")), p.details)
+    fun details_nullArgumentsAreOmitted() {
+        val p = ApprovalPresenter.present(card(tool = "t", review = """{"cc":null,"to":"a@example.com"}"""))
+        assertEquals(listOf(DetailRow("To", "a@example.com")), p.details)
+    }
+
+    @Test
+    fun details_allNullArgumentsMeansNothingToShow_notBlindAndNotRaw() {
+        val p = ApprovalPresenter.present(card(tool = "t", review = """{"cc":null}"""))
+        assertTrue(p.details.isEmpty())
+        assertNull(p.rawDetails)
+        assertFalse(p.blind)
     }
 
     @Test

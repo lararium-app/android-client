@@ -292,7 +292,8 @@ fun ApprovalsScreen(onBack: () -> Unit) {
     }
 }
 
-private const val COLLAPSED_DETAIL_ROWS = 4
+// High on purpose: this is a security prompt, so hiding arguments behind a tap is a last resort.
+private const val COLLAPSED_DETAIL_ROWS = 6
 
 @Composable
 private fun ApprovalCardItem(
@@ -348,61 +349,72 @@ private fun ApprovalCardItem(
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+            if (presentation.details.isNotEmpty() || presentation.rawDetails != null) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "What it will do",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    visibleRows.forEach { row ->
-                        Column {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Details",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        visibleRows.forEach { row ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = row.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = row.value,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                        if (hiddenRows > 0) {
                             Text(
-                                text = row.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "Show $hiddenRows more",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable { expanded = true }
                             )
+                        }
+                        presentation.rawDetails?.let { raw ->
                             Text(
-                                text = row.value,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface
+                                text = raw,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = if (expanded) Int.MAX_VALUE else 6,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable { expanded = !expanded }
                             )
                         }
                     }
-                    if (hiddenRows > 0) {
-                        Text(
-                            text = "Show $hiddenRows more",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable { expanded = true }
-                        )
-                    }
-                    presentation.rawDetails?.let { raw ->
-                        Text(
-                            text = raw,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = if (expanded) Int.MAX_VALUE else 6,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.clickable { expanded = !expanded }
-                        )
-                    }
-                    if (presentation.blind) {
-                        Text(
-                            text = "Your hearth didn\u2019t send any details for this request. " +
-                                "Check your hearth before allowing it.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
+                }
+            }
+
+            if (presentation.blind) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Your hearth didn\u2019t send any details for this request. " +
+                            "Check your hearth before allowing it.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(16.dp)
+                    )
                 }
             }
 

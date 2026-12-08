@@ -163,14 +163,16 @@ object ApprovalPresenter {
         if (text.startsWith("{")) {
             try {
                 val obj = JSONObject(text)
-                val rows = obj.keys().asSequence().toList().map { key ->
-                    DetailRow(displayLabel(key), formatValue(obj.opt(key)))
-                }
-                if (rows.isNotEmpty()) return rows to null
+                // A null argument means "not provided": showing it as a row is noise.
+                val rows = obj.keys().asSequence().toList()
+                    .filterNot { obj.isNull(it) }
+                    .map { key -> DetailRow(displayLabel(key), formatValue(obj.opt(key))) }
+                // An object whose arguments are all null has nothing to show, which is
+                // different from unparseable text (that is kept as raw).
+                return rows to null
             } catch (_: JSONException) {
-                // fall through to raw
+                return emptyList<DetailRow>() to cut(text, MAX_RAW_CHARS)
             }
-            return emptyList<DetailRow>() to cut(text, MAX_RAW_CHARS)
         }
 
         val lines = text.lines().filter { it.isNotBlank() }
