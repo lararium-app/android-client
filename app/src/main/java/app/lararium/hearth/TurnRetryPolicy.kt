@@ -1,6 +1,7 @@
 package app.lararium.hearth
 
 import org.json.JSONObject
+import java.time.Instant
 
 /**
  * Pure JVM decision logic for chat turn send retries, event-log deduplication before
@@ -43,6 +44,50 @@ class TurnRetryPolicy(
                 false
             } catch (_: Exception) {
                 false
+            }
+        }
+
+        /** Tolerated phone-vs-hearth clock difference when matching a log entry to an attempt. */
+        const val CLOCK_SKEW_MS = 60_000L
+
+        /**
+         * Classifies the attempt that started at [sentAtMs] with text [sentText].
+         *
+         * Only a user message logged at/after the attempt start (minus [CLOCK_SKEW_MS])
+         * counts, so an identical message from an earlier, already-finished turn is never
+         * mistaken for this attempt. An unknown start time or a log entry without a
+         * timestamp cannot be proven to be this attempt and is treated as not delivered.
+         */
+        fun deliveryOf(eventsJson: String?, sentText: String, sentAtMs: Long): Delivery {
+            if (eventsJson.isNullOrBlank() || sentText.isBlank() || sentAtMs <= 0L) {
+                return Delivery.NotDelivered
+            }
+            return try {
+                val array = JSONObject(eventsJson).optJSONArray("events") ?: return Delivery.NotDelivered
+                val target = sentText.trim()
+                val notBefore = sentAtMs - CLOCK_SKEW_MS
+
+                class Msg(val role: String, val text: String, val tsMs: Long?)
+                val msgs = mutableListOf<Msg>()
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    if (obj.optString("t", "") != "msg") continue
+                    val role = obj.optString("role", "")
+                    val text = obj.optString("text", "")
+                    if (text.isBlank() || (role != "user" && role != "assistant")) continue
+                    val ts = runCatching { Instant.parse(obj.optString("ts", "")).toEpochMilli() }.getOrNull()
+                    msgs.add(Msg(role, text, ts))
+                }
+
+                val attempt = msgs.indexOfLast {
+                    it.role == "user" && it.text.trim() == target && it.tsMs != null && it.tsMs >= notBefore
+                }
+                if (attempt == -1) return Delivery.NotDelivered
+
+                val reply = msgs.subList(attempt + 1, msgs.size).firstOrNull { it.role == "assistant" }
+                if (reply != null) Delivery.Committed(reply.text) else Delivery.InFlight
+            } catch (_: Exception) {
+                Delivery.NotDelivered
             }
         }
 
@@ -109,6 +154,24 @@ class TurnRetryPolicy(
 
         /** Retry budget exhausted (or wait-for-commit timed out); surface failedSend. */
         data class Fail(val reason: String? = null) : Action()
+    }
+
+    /**
+     * What the session log says about one specific send attempt.
+     *
+     * Used by the user's Retry button (and any recovery path) to decide whether the
+     * hearth already accepted the attempt. Re-sending an accepted turn would run its
+     * tool calls a second time.
+     */
+    sealed class Delivery {
+        /** The hearth never logged this attempt; sending again is safe. */
+        object NotDelivered : Delivery()
+
+        /** Logged but no assistant reply yet; wait for it, do not re-send. */
+        object InFlight : Delivery()
+
+        /** Logged and answered; show [text], do not re-send. */
+        data class Committed(val text: String) : Delivery()
     }
 
     var phase: Phase = Phase.IDLE

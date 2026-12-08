@@ -376,22 +376,25 @@ class HearthChatClientTest {
         )
 
         val deltas = mutableListOf<String>()
+        val events = mutableListOf<HearthEvent>()
         var finalTurn = ""
 
         chatClient.streamChat(
             message = "do action",
             onDelta = { deltas.add(it) },
             onDone = { finalTurn = it },
-            onError = { fail("Unexpected error") }
+            onError = { fail("Unexpected error") },
+            onTurnEvent = { events.add(it) }
         )
 
-        assertEquals(3, deltas.size)
-        assertEquals("Working on it...", deltas[0])
-        assertTrue("Approval notice should mention other device", deltas[1].contains("Your hearth is asking for approval on another device"))
-        assertEquals("Completed action.", deltas[2])
-        assertTrue(finalTurn.contains("Working on it..."))
-        assertTrue(finalTurn.contains("Your hearth is asking for approval on another device"))
-        assertTrue(finalTurn.contains("Completed action."))
+        // The approval wait is a status, not assistant text: it must never be injected
+        // into the reply (it would be counted as a received token, which disables the
+        // dropped-turn recovery, and it would stay in the saved message forever).
+        assertEquals(listOf("Working on it...", "Completed action."), deltas)
+        assertEquals("Working on it...Completed action.", finalTurn)
+        assertFalse(finalTurn.contains("approval", ignoreCase = true))
+        // ...but the UI still learns about it through the turn-event channel.
+        assertTrue(events.any { it is HearthEvent.ApprovalRequest })
     }
 
     @Test
