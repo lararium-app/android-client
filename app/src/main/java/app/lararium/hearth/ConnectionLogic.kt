@@ -145,24 +145,27 @@ class ConnectionMachine(
 /**
  * Tiny pure helper tracking failed sends and retry semantics.
  */
-class SendGate {
+class SendGate(private val clock: () -> Long = System::currentTimeMillis) {
     var failedSend: FailedSend? = null
         private set
 
     private var recordedQuery: String? = null
+    private var recordedAtMs: Long = 0L
 
     fun record(query: String) {
         recordedQuery = query
+        recordedAtMs = clock()
     }
 
     fun succeed(): FailedSend? {
         failedSend = null
         recordedQuery = null
+        recordedAtMs = 0L
         return null
     }
 
     fun fail(query: String = recordedQuery ?: ""): FailedSend {
-        val failure = FailedSend(query)
+        val failure = FailedSend(query, sentAtMs = recordedAtMs)
         failedSend = failure
         return failure
     }
@@ -188,7 +191,7 @@ class SendGate {
         } else {
             null
         }
-        val failure = FailedSend(query, validFallback)
+        val failure = FailedSend(query, validFallback, recordedAtMs)
         failedSend = failure
         return failure
     }

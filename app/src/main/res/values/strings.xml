@@ -34,7 +34,9 @@
     <string name="hearth_pair_error_rate_limited">Too many pairing attempts. Wait a minute and try again.</string>
     <string name="hearth_pair_error_unreachable">Couldn\'t reach the hearth. Check the URL and network.</string>
     <string name="hearth_not_paired_error">Not paired with your hearth yet — use Pair hearth in Settings</string>
-    <string name="hearth_approval_notice">Your hearth is asking for approval on another device</string>
+    <string name="chat_waiting_approval_title">Waiting for your approval</string>
+    <string name="chat_waiting_approval_hint">Review the request to let Lararium continue.</string>
+    <string name="chat_waiting_approval_review">Review</string>
 
     <!-- Navigation & Drawer -->
     <string name="open_drawer">Open navigation drawer</string>

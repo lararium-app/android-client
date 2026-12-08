@@ -47,6 +47,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _failedSend = MutableStateFlow<FailedSend?>(null)
     val failedSend: StateFlow<FailedSend?> = _failedSend.asStateFlow()
 
+    private val _awaitingApproval = MutableStateFlow(false)
+    val awaitingApproval: StateFlow<Boolean> = _awaitingApproval.asStateFlow()
+
     private var serviceCollectorsJob: Job? = null
     private var isBound = false
     private var pendingSessionLoad: Pair<String, List<ChatSession.Message>>? = null
@@ -64,6 +67,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _assistantService.value = null
             _connectionState.value = ConnectionState.Unknown
             _failedSend.value = null
+            _awaitingApproval.value = false
             isBound = false
             serviceCollectorsJob?.cancel()
             serviceCollectorsJob = null
@@ -96,6 +100,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _streamingResponse.value = ChatStateLogic.streamingForTranscript(svc.assistantState.value, svc.response.value)
         _connectionState.value = svc.connectionState.value
         _failedSend.value = svc.failedSend.value
+        _awaitingApproval.value = svc.awaitingApproval.value
 
         serviceCollectorsJob = viewModelScope.launch {
             launch {
@@ -123,6 +128,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             launch {
                 svc.failedSend.collect { failed ->
                     _failedSend.value = failed
+                }
+            }
+            launch {
+                svc.awaitingApproval.collect { waiting ->
+                    _awaitingApproval.value = waiting
                 }
             }
         }
@@ -172,8 +182,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retryFailedSend() {
         val failed = _failedSend.value ?: return
-        clearFailedSend()
-        processTextQuery(failed.query)
+        _failedSend.value = null
+        _assistantService.value?.retryFailedSend(failed)
     }
 
     override fun onCleared() {

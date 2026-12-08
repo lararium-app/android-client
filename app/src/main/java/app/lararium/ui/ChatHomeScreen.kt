@@ -85,6 +85,7 @@ fun ChatHomeScreen(
     val streamingResponse = (viewModel?.streamingResponse ?: assistantService?.response)?.collectAsStateWithLifecycle()?.value ?: ""
     val connectionState = (viewModel?.connectionState ?: assistantService?.connectionState)?.collectAsStateWithLifecycle()?.value ?: ConnectionState.Unknown
     val failedSend = (viewModel?.failedSend ?: assistantService?.failedSend)?.collectAsStateWithLifecycle()?.value
+    val awaitingApproval = (viewModel?.awaitingApproval ?: assistantService?.awaitingApproval)?.collectAsStateWithLifecycle()?.value ?: false
     var showConnectionDialog by remember { mutableStateOf(false) }
 
     val isTurnOpen = ChatStateLogic.isInFlight(state, streamingResponse)
@@ -95,9 +96,10 @@ fun ChatHomeScreen(
     // Auto-scroll to latest token / message (also when the keyboard opens, so the
     // newest bubble stays visible above the composer).
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
-    LaunchedEffect(messages.size, streamingResponse.length, isTurnOpen, imeBottom, failedSend != null) {
+    LaunchedEffect(messages.size, streamingResponse.length, isTurnOpen, imeBottom, failedSend != null, awaitingApproval) {
         val totalItems = messages.size +
             (if (streamingResponse.isNotEmpty() || isTurnOpen) 1 else 0) +
+            (if (awaitingApproval && isTurnOpen && streamingResponse.isNotEmpty()) 1 else 0) +
             (if (failedSend != null) 1 else 0)
         if (totalItems > 0) {
             listState.animateScrollToItem(totalItems - 1)
@@ -450,12 +452,14 @@ fun ChatHomeScreen(
                                     }
                                 },
                                 onRetry = {
-                                    val queryToRetry = failedSend.query
                                     val err = (state as? AssistantState.Error)?.message
                                     val isStillAnswering = err == HearthChatClient.STILL_ANSWERING_HINT || err == HearthChatClient.STILL_ANSWERING_MARKER
-                                    viewModel?.clearFailedSend() ?: assistantService?.clearFailedSend()
-                                    if (!isStillAnswering) {
-                                        viewModel?.processTextQuery(queryToRetry) ?: assistantService?.processTextQuery(queryToRetry)
+                                    if (isStillAnswering) {
+                                        viewModel?.clearFailedSend() ?: assistantService?.clearFailedSend()
+                                    } else {
+                                        // Checks the hearth's log first: a turn it already accepted
+                                        // is shown (or awaited), never executed a second time.
+                                        viewModel?.retryFailedSend() ?: assistantService?.retryFailedSend(failedSend)
                                     }
                                 }
                             )
@@ -482,12 +486,62 @@ fun ChatHomeScreen(
                                 }
                             }
                         }
-                    } else if (isTurnOpen) {
+                    } else if (isTurnOpen && !awaitingApproval) {
                         item(key = "typing_indicator") {
                             TypingIndicator()
                         }
                     }
+
+                    if (isTurnOpen && awaitingApproval) {
+                        item(key = "awaiting_approval") {
+                            AwaitingApprovalRow(onReview = onOpenApprovals)
+                        }
+                    }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Shown while the hearth waits for the user to approve a tool call. A status row, not part
+ * of the assistant's reply, so it disappears the moment the turn moves on.
+ */
+@Composable
+fun AwaitingApprovalRow(
+    onReview: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.VerifiedUser,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.chat_waiting_approval_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Text(
+                    text = stringResource(R.string.chat_waiting_approval_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                )
+            }
+            TextButton(onClick = onReview) {
+                Text(stringResource(R.string.chat_waiting_approval_review))
             }
         }
     }

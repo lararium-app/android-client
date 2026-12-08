@@ -37,6 +37,7 @@ import app.lararium.hearth.Endpoint
 import app.lararium.hearth.HearthChatClient
 import app.lararium.hearth.LarariumClient
 import app.lararium.hearth.SendGate
+import app.lararium.hearth.HearthEvent
 import app.lararium.hearth.TurnRetryPolicy
 import app.lararium.hearth.chatLaneFor
 import app.lararium.hearth.watch.ReplyPreview
@@ -114,6 +115,44 @@ class AssistantService : Service() {
     val sendGate = SendGate()
     private val _failedSend = MutableStateFlow<FailedSend?>(null)
     val failedSend: StateFlow<FailedSend?> = _failedSend.asStateFlow()
+
+    // True from the moment the hearth asks for approval until the turn moves on (or ends).
+    // Drives the in-chat "Waiting for your approval" row; it is a status, never reply text.
+    private val _awaitingApproval = MutableStateFlow(false)
+    val awaitingApproval: StateFlow<Boolean> = _awaitingApproval.asStateFlow()
+
+    /**
+     * The user's Retry. Never re-sends a turn the hearth already accepted: it first asks the
+     * session log about that exact attempt. A finished turn is shown, a still-running one is
+     * awaited, and only an attempt the hearth never logged is sent again. Re-sending an
+     * accepted turn would run its tool calls a second time.
+     */
+    fun retryFailedSend(failed: FailedSend) {
+        clearFailedSend()
+        serviceScope.launch(Dispatchers.IO) {
+            val rawEvents = runCatching { hearthChatClient.replayStoredSession() }.getOrNull()
+            when (val delivery = TurnRetryPolicy.deliveryOf(rawEvents, failed.query, failed.sentAtMs)) {
+                is TurnRetryPolicy.Delivery.Committed -> {
+                    finalizeResponse(delivery.text, emptyList())
+                }
+                TurnRetryPolicy.Delivery.InFlight -> {
+                    _assistantState.value = AssistantState.Responding
+                    val sid = hearthChatClient.lastActiveSessionId()
+                    val committed = if (sid != null) {
+                        hearthChatClient.waitForTurnCommit(sid, 150_000L, failed.query)
+                    } else null
+                    if (committed != null) {
+                        finalizeResponse(committed, emptyList())
+                    } else {
+                        // Still running or lost: keep the Retry affordance, never auto-resend.
+                        _failedSend.value = sendGate.fail(failed.query)
+                        _assistantState.value = AssistantState.Idle
+                    }
+                }
+                TurnRetryPolicy.Delivery.NotDelivered -> processTextQuery(failed.query)
+            }
+        }
+    }
 
     fun clearFailedSend() {
         sendGate.succeed()
@@ -812,6 +851,14 @@ class AssistantService : Service() {
      * commit instead of resending) and enforces a 45 s first-token watchdog.
      */
     private suspend fun streamHearth(query: String) {
+        try {
+            streamHearthTurn(query)
+        } finally {
+            _awaitingApproval.value = false
+        }
+    }
+
+    private suspend fun streamHearthTurn(query: String) {
         _response.value = ""
         _assistantState.value = AssistantState.Responding
         activeSessionId = hearthChatClient.lastActiveSessionId()
@@ -833,8 +880,10 @@ class AssistantService : Service() {
                     val streamJob = launch {
                         hearthChatClient.streamChat(
                             message = query,
-                            onTurnEvent = {
+                            onTurnEvent = { turnEvent ->
                                 activeSessionId = hearthChatClient.lastActiveSessionId()
+                                // Any event after the approval request means the wait is over.
+                                _awaitingApproval.value = turnEvent is HearthEvent.ApprovalRequest
                                 if (!connectionMachine.isStale(epochAtSend)) {
                                     dispatchConnectionEvent(ConnectionEvent.TurnEvent)
                                 }

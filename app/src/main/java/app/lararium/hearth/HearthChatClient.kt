@@ -35,7 +35,6 @@ class HearthChatClient(
         const val PREFS_NAME = "assistant_settings"
         // Genuinely not secret: hearth_session_id is an ephemeral conversation identifier.
         const val KEY_SESSION_ID = "hearth_session_id"
-        const val APPROVAL_NOTICE = "Your hearth is asking for approval on another device"
         const val STILL_ANSWERING_MARKER = "still-answering"
         const val WATCHDOG_CANCEL_MESSAGE = "lararium_watchdog_timeout"
 
@@ -392,7 +391,7 @@ class HearthChatClient(
     /**
      * Streams a chat turn to the paired hearth.
      * Maps: Delta -> onDelta(text); TurnDone -> onDone(accumulated); Error -> onError(friendly message).
-     * ApprovalRequest -> emits friendly notice via onDelta and continues streaming.
+     * ApprovalRequest -> reported through onTurnEvent only; streaming continues.
      * Retries once on 404 or session error event by dropping session id and recreating. Never loops.
      */
     suspend fun streamChat(
@@ -449,9 +448,10 @@ class HearthChatClient(
                             }
                         }
                         is HearthEvent.ApprovalRequest -> {
-                            val notice = "\n\n[$APPROVAL_NOTICE]\n\n"
-                            accumulated.append(notice)
-                            onDelta(notice)
+                            // A status, not assistant text: surfaced to the UI through
+                            // onTurnEvent. Injecting it as a delta counted as a received
+                            // token (disabling dropped-turn recovery) and was saved into
+                            // the reply.
                         }
                         is HearthEvent.TurnDone -> {
                             if (event.seq != null) {
