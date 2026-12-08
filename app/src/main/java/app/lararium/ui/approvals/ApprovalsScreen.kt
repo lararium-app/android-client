@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -41,7 +42,8 @@ import kotlinx.coroutines.withContext
 
 /**
  * Compose screen displaying pending custody card approvals.
- * Allows the user to review and resolve cards with "once", "always", or "deny" verdicts.
+ * Each card is rendered in plain language by [ApprovalPresenter]; the verdicts sent to
+ * the hearth are still "once", "always" and "deny".
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -290,123 +292,173 @@ fun ApprovalsScreen(onBack: () -> Unit) {
     }
 }
 
+// High on purpose: this is a security prompt, so hiding arguments behind a tap is a last resort.
+private const val COLLAPSED_DETAIL_ROWS = 6
+
 @Composable
 private fun ApprovalCardItem(
     card: CardInfo,
     isPending: Boolean,
     onResolve: (String) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    val presentation = remember(card) { ApprovalPresenter.present(card) }
+    var expanded by remember(card.id) { mutableStateOf(false) }
+    val visibleRows = if (expanded) presentation.details else presentation.details.take(COLLAPSED_DETAIL_ROWS)
+    val hiddenRows = presentation.details.size - visibleRows.size
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp)
+                .padding(20.dp)
         ) {
-            val title = when {
-                card.tool.isNotBlank() -> card.tool
-                card.dest.isNotBlank() -> card.dest
-                else -> "credential in use"
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.VerifiedUser,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Approval needed",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
+
+            Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                text = presentation.headline,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
-
-            val subtitle = when {
-                card.cell.isNotBlank() && card.cred.isNotBlank() -> "${card.cell} · ${card.cred}"
-                card.cell.isNotBlank() -> card.cell
-                card.cred.isNotBlank() -> card.cred
-                else -> ""
-            }
-            if (subtitle.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
+            presentation.source?.let { source ->
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = subtitle,
+                    text = source,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            if (card.dest.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "→ ${card.dest}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+            if (presentation.details.isNotEmpty() || presentation.rawDetails != null) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Details",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        visibleRows.forEach { row ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = row.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = row.value,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                        if (hiddenRows > 0) {
+                            Text(
+                                text = "Show $hiddenRows more",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable { expanded = true }
+                            )
+                        }
+                        presentation.rawDetails?.let { raw ->
+                            Text(
+                                text = raw,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = if (expanded) Int.MAX_VALUE else 6,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable { expanded = !expanded }
+                            )
+                        }
+                    }
+                }
             }
 
-            if (WatchLogic.shouldWarnBlind(card)) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Arguments not shown — check your hearth if unsure.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
+            if (presentation.blind) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Your hearth didn\u2019t send any details for this request. " +
+                            "Check your hearth before allowing it.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
             }
 
-            if (card.review.isNotBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = card.review,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (expanded) Int.MAX_VALUE else 4,
-                    overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable { expanded = !expanded }
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
+            Spacer(modifier = Modifier.height(20.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isPending) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                }
-                TextButton(
-                    onClick = { onResolve("once") },
-                    enabled = !isPending
-                ) {
-                    Text("Once")
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                TextButton(
-                    onClick = { onResolve("always") },
-                    enabled = !isPending
-                ) {
-                    Text("Always")
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                Button(
+                OutlinedButton(
                     onClick = { onResolve("deny") },
                     enabled = !isPending,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    )
+                    modifier = Modifier.weight(1f)
                 ) {
                     Text("Deny")
                 }
+                Button(
+                    onClick = { onResolve("once") },
+                    enabled = !isPending,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Allow once")
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            TextButton(
+                onClick = { onResolve("always") },
+                enabled = !isPending,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(presentation.alwaysLabel)
+            }
+            Text(
+                text = presentation.alwaysHint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (isPending) {
+                Spacer(modifier = Modifier.height(12.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
         }
     }

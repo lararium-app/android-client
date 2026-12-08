@@ -9,6 +9,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import app.lararium.MainActivity
+import app.lararium.ui.approvals.ApprovalPresenter
 import app.lararium.receiver.CardActionReceiver
 
 /**
@@ -69,8 +70,9 @@ object HearthNotifier {
      */
     fun notifyCard(context: Context, card: CardInfo) {
         ensureChannels(context)
-        val lane = WatchLogic.cardLane(card)
-        val contentText = WatchLogic.notificationText(card)
+        // Display-only: shown in the confirmation notification, never used for matching.
+        val lane = ApprovalPresenter.shortLabel(card)
+        val contentText = ApprovalPresenter.present(card).summary
 
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -124,7 +126,7 @@ object HearthNotifier {
 
         val notification = NotificationCompat.Builder(context, CHANNEL_CARDS)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Lararium: approval waiting")
+            .setContentTitle("Lararium needs your approval")
             .setContentText(contentText)
             .setGroup(GROUP_CARDS)
             .setAutoCancel(true)
@@ -184,7 +186,7 @@ object HearthNotifier {
 
         val notification = NotificationCompat.Builder(context, CHANNEL_CARDS)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Lararium: approval resolved")
+            .setContentTitle("Approval recorded")
             .setContentText(confirmationText)
             .setGroup(GROUP_CARDS)
             .setAutoCancel(true)
