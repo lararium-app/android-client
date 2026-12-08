@@ -442,14 +442,14 @@ class HearthChatClientTest {
     }
 
     @Test
-    fun cancellation_triggersCancel() = runBlocking {
+    fun cancellation_withoutActiveAttempt_doesNotUseStoredSession() = runBlocking {
         val prefs = FakeSharedPreferences()
         prefs.edit().putString("hearth_session_id", "session-to-cancel").apply()
 
-        var cancelledSessionId: String? = null
+        var cancelCalls = 0
         val fakeClient = object : LarariumClient(endpoint) {
             override suspend fun cancel(id: String): JSONObject {
-                cancelledSessionId = id
+                cancelCalls++
                 return JSONObject().put("cancelled", true)
             }
         }
@@ -461,9 +461,89 @@ class HearthChatClientTest {
         )
 
         chatClient.cancel()
-        // Wait a moment for coroutine
         kotlinx.coroutines.delay(100)
-        assertEquals("session-to-cancel", cancelledSessionId)
+        assertEquals(0, cancelCalls)
+    }
+
+    @Test
+    fun cancellation_afterTurnStart_sendsTurnIdAndDeduplicates() = runBlocking {
+        val prefs = FakeSharedPreferences()
+        prefs.edit().putString("hearth_session_id", "session-1").apply()
+
+        val turnIds = mutableListOf<String?>()
+        lateinit var chatClient: HearthChatClient
+        val fakeClient = object : LarariumClient(endpoint) {
+            override suspend fun streamTurn(
+                id: String,
+                text: String,
+                approval: JSONObject?,
+                onEvent: (HearthEvent) -> Unit
+            ) {
+                onEvent(HearthEvent.TurnStart("turn-1"))
+                chatClient.cancel()
+                chatClient.cancel()
+                onEvent(HearthEvent.TurnDone(2, JSONObject()))
+            }
+
+            override suspend fun cancel(id: String, turnId: String?): CancelResult {
+                turnIds.add(turnId)
+                return CancelResult.Cancelled
+            }
+        }
+
+        chatClient = HearthChatClient(
+            endpointProvider = { endpoint },
+            prefs = prefs,
+            clientFactory = { fakeClient }
+        )
+        chatClient.streamChat("query", onDelta = {}, onDone = {}, onError = { fail(it) })
+        kotlinx.coroutines.delay(100)
+        assertEquals(listOf("turn-1"), turnIds)
+    }
+
+    @Test
+    fun cancellation_beforeTurnStart_sendsLegacyEmptyBody() = runBlocking {
+        val prefs = FakeSharedPreferences()
+        prefs.edit().putString("hearth_session_id", "session-1").apply()
+        val turnIds = mutableListOf<String?>()
+        lateinit var chatClient: HearthChatClient
+        val fakeClient = object : LarariumClient(endpoint) {
+            override suspend fun streamTurn(
+                id: String,
+                text: String,
+                approval: JSONObject?,
+                onEvent: (HearthEvent) -> Unit
+            ) {
+                chatClient.cancel()
+                onEvent(HearthEvent.TurnStart("turn-1"))
+                onEvent(HearthEvent.TurnDone(2, JSONObject()))
+            }
+
+            override suspend fun cancel(id: String, turnId: String?): CancelResult {
+                turnIds.add(turnId)
+                return CancelResult.Cancelled
+            }
+        }
+        chatClient = HearthChatClient(
+            endpointProvider = { endpoint },
+            prefs = prefs,
+            clientFactory = { fakeClient }
+        )
+        chatClient.streamChat("query", onDelta = {}, onDone = {}, onError = { fail(it) })
+        kotlinx.coroutines.delay(100)
+        assertEquals(listOf(null), turnIds)
+    }
+
+    @Test
+    fun turnStartEvent_parsesOnlyNonBlankIds() {
+        val client = LarariumClient(endpoint)
+        val m = client.javaClass.getDeclaredMethod("parseHearthEvent", String::class.java, String::class.java)
+        m.isAccessible = true
+
+        val start = m.invoke(client, "turn_start", "{\"turn_id\":\"t1\"}") as HearthEvent
+        assertEquals(HearthEvent.TurnStart("t1"), start)
+        assertNull(m.invoke(client, "turn_start", "{\"turn_id\":\" \"}"))
+        assertNull(m.invoke(client, "turn_start", "{}"))
     }
 
     @Test

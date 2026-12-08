@@ -21,6 +21,9 @@ import javax.net.ssl.SSLSocketFactory
 // ---------------------------------------------------------------------------
 
 sealed class HearthEvent {
+    /** Identifies the server turn before any other turn event. */
+    data class TurnStart(val turnId: String) : HearthEvent()
+
     /** A chunk of the assistant's text reply. */
     data class Delta(val text: String, val seq: Int?) : HearthEvent()
 
@@ -159,10 +162,30 @@ open class LarariumClient(private val endpoint: Endpoint) {
     // Cancel
     // -----------------------------------------------------------------------
 
+    sealed class CancelResult {
+        data object Cancelled : CancelResult()
+        data object NothingToCancel : CancelResult()
+        data class Failed(val status: Int) : CancelResult()
+    }
+
+    /** Legacy session-scoped cancel retained for callers that still need it. */
     open suspend fun cancel(id: String): JSONObject = withContext(Dispatchers.IO) {
         val resp = Net.post("${endpoint.baseUrl}/v1/sessions/$id/cancel", "{}", auth)
         check(resp.status in 200..299) { "cancel returned ${resp.status}" }
         JSONObject(resp.body)
+    }
+
+    /** Turn-scoped cancel. A 404 means the target is already gone or stale. */
+    open suspend fun cancel(id: String, turnId: String?): CancelResult = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            if (turnId != null) put("turn_id", turnId)
+        }.toString()
+        val resp = Net.post("${endpoint.baseUrl}/v1/sessions/$id/cancel", body, auth)
+        when {
+            resp.status in 200..299 -> CancelResult.Cancelled
+            resp.status == 404 -> CancelResult.NothingToCancel
+            else -> CancelResult.Failed(resp.status)
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -393,6 +416,7 @@ open class LarariumClient(private val endpoint: Endpoint) {
         val json = try { JSONObject(data) } catch (e: Exception) { JSONObject() }
         val seq = if (json.has("seq")) json.optInt("seq") else null
         return when (name) {
+            "turn_start" -> json.optString("turn_id").takeIf { it.isNotBlank() }?.let { HearthEvent.TurnStart(it) }
             "delta" -> HearthEvent.Delta(json.optString("text", ""), seq)
             "tool_start" -> HearthEvent.ToolStart(json.optString("name", ""), seq, json)
             "tool_done" -> HearthEvent.ToolDone(json.optString("name", ""), seq, json)

@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Chat client connecting the Assistant pipeline to the paired hearth's sessions API.
@@ -144,6 +145,16 @@ class HearthChatClient(
 
     @Volatile
     private var activeSessionId: String? = null
+
+    @Volatile
+    private var activeTurnId: String? = null
+
+    @Volatile
+    private var activeAttemptGeneration: Long = 0L
+
+    private val nextAttemptGeneration = AtomicLong(0L)
+    private val cancelLock = Any()
+    private var lastCancelKey: String? = null
 
     private var explicitEndpoint: Endpoint? = null
 
@@ -347,14 +358,29 @@ class HearthChatClient(
     }
 
     /**
-     * Stop/cancel current turn on the hearth.
+     * Stop/cancel the turn snapshot that is active at call time.
+     * A cancel with no locally active attempt is intentionally a no-op.
      */
     fun cancel() {
-        val id = activeSessionId ?: getStoredSessionId() ?: return
+        val sessionId = activeSessionId ?: return
+        val turnId = activeTurnId
+        val generation = activeAttemptGeneration
+        val key = if (turnId != null) {
+            "turn:$sessionId:$turnId"
+        } else {
+            "attempt:$sessionId:$generation"
+        }
+        synchronized(cancelLock) {
+            if (lastCancelKey == key) return
+            lastCancelKey = key
+        }
         val ep = currentEndpoint() ?: return
         clientScope.launch {
             try {
-                clientFactory(ep).cancel(id)
+                // A legacy empty-body cancel is only safe if the same attempt is
+                // still current immediately before the request is sent.
+                if (turnId == null && activeAttemptGeneration != generation) return@launch
+                clientFactory(ep).cancel(sessionId, turnId)
             } catch (_: Exception) {
             }
         }
@@ -397,6 +423,9 @@ class HearthChatClient(
                 return@withContext
             }
             activeSessionId = sessionId
+            activeAttemptGeneration = nextAttemptGeneration.incrementAndGet()
+            activeTurnId = null
+            val attemptGeneration = activeAttemptGeneration
 
             val accumulated = StringBuilder()
             var shouldRetry = false
@@ -405,6 +434,11 @@ class HearthChatClient(
                 client.streamTurn(sessionId, message) { event ->
                     onTurnEvent?.invoke(event)
                     when (event) {
+                        is HearthEvent.TurnStart -> {
+                            if (activeAttemptGeneration == attemptGeneration) {
+                                activeTurnId = event.turnId
+                            }
+                        }
                         is HearthEvent.Delta -> {
                             if (event.seq != null) {
                                 lastTurnSeq = event.seq
@@ -452,11 +486,8 @@ class HearthChatClient(
                     }
                 }
             } catch (e: CancellationException) {
-                if (e.message != WATCHDOG_CANCEL_MESSAGE) {
-                    try {
-                        client.cancel(sessionId)
-                    } catch (_: Exception) {}
-                }
+                // AssistantService owns cancellation. Cancelling from this already
+                // cancelled coroutine is prompt-cancelled and can race a new turn.
                 throw e
             } catch (e: Exception) {
                 val errorMsg = e.message ?: ""
@@ -474,7 +505,10 @@ class HearthChatClient(
                     }
                 }
             } finally {
-                activeSessionId = null
+                if (activeAttemptGeneration == attemptGeneration) {
+                    activeSessionId = null
+                    activeTurnId = null
+                }
             }
 
             if (shouldRetry) {
