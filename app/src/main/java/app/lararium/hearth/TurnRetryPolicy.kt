@@ -14,6 +14,7 @@ class TurnRetryPolicy(
     val retryDelayMs: Long = DEFAULT_RETRY_DELAY_MS,
     val commitWaitDeadlineMs: Long = DEFAULT_COMMIT_WAIT_MS,
     val maxRetries: Int = DEFAULT_MAX_RETRIES,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
 
     companion object {
@@ -21,31 +22,6 @@ class TurnRetryPolicy(
         const val DEFAULT_RETRY_DELAY_MS = 1_500L
         const val DEFAULT_COMMIT_WAIT_MS = 150_000L
         const val DEFAULT_MAX_RETRIES = 1
-
-        /**
-         * Inspects a session events JSON payload (`{"events":[...], "in_flight":bool}`)
-         * and returns true if a user message matching [sentText] already exists in the log.
-         */
-        fun hasUserMessageInLog(eventsJson: String?, sentText: String): Boolean {
-            if (eventsJson.isNullOrBlank() || sentText.isBlank()) return false
-            return try {
-                val root = JSONObject(eventsJson)
-                val array = root.optJSONArray("events") ?: return false
-                val target = sentText.trim()
-                for (i in 0 until array.length()) {
-                    val obj = array.optJSONObject(i) ?: continue
-                    if (obj.optString("t", "") == "msg" &&
-                        obj.optString("role", "") == "user" &&
-                        obj.optString("text", "").trim() == target
-                    ) {
-                        return true
-                    }
-                }
-                false
-            } catch (_: Exception) {
-                false
-            }
-        }
 
         /** Tolerated phone-vs-hearth clock difference when matching a log entry to an attempt. */
         const val CLOCK_SKEW_MS = 60_000L
@@ -88,40 +64,6 @@ class TurnRetryPolicy(
                 if (reply != null) Delivery.Committed(reply.text) else Delivery.InFlight
             } catch (_: Exception) {
                 Delivery.NotDelivered
-            }
-        }
-
-        /**
-         * Extracts the committed assistant reply following the last occurrence of
-         * [sentText] in [eventsJson], if already present.
-         */
-        fun committedReplyInLog(eventsJson: String?, sentText: String): String? {
-            if (eventsJson.isNullOrBlank() || sentText.isBlank()) return null
-            return try {
-                val root = JSONObject(eventsJson)
-                val array = root.optJSONArray("events") ?: return null
-                val target = sentText.trim()
-                var lastUserIdx = -1
-                val entries = mutableListOf<Pair<String, String>>()
-                for (i in 0 until array.length()) {
-                    val obj = array.optJSONObject(i) ?: continue
-                    if (obj.optString("t", "") == "msg") {
-                        val role = obj.optString("role", "")
-                        val text = obj.optString("text", "")
-                        if (text.isNotBlank() && (role == "user" || role == "assistant")) {
-                            if (role == "user" && text.trim() == target) {
-                                lastUserIdx = entries.size
-                            }
-                            entries.add(role to text)
-                        }
-                    }
-                }
-                if (lastUserIdx == -1) return null
-                entries.subList(lastUserIdx + 1, entries.size)
-                    .firstOrNull { it.first == "assistant" }
-                    ?.second
-            } catch (_: Exception) {
-                null
             }
         }
     }
@@ -187,9 +129,17 @@ class TurnRetryPolicy(
         private set
 
     /**
+     * Epoch millis at which the current send attempt began (0 before the first
+     * [onSendStart]). Every event-log check anchors to this, never to message text alone.
+     */
+    var attemptStartedAtMs: Long = 0L
+        private set
+
+    /**
      * Marks the start of a send attempt (initial or retry).
      */
     fun onSendStart(): Phase {
+        attemptStartedAtMs = clock()
         phase = if (retriesUsed == 0) Phase.SENDING_INITIAL else Phase.SENDING_RETRY
         receivedFirstToken = false
         committed = false
@@ -254,7 +204,7 @@ class TurnRetryPolicy(
         if (elapsedMs < watchdogTimeoutMs) return Action.NoOp
 
         val alreadyCommitted = if (eventsJson != null && sentText.isNotBlank()) {
-            committedReplyInLog(eventsJson, sentText)
+            (deliveryOf(eventsJson, sentText, attemptStartedAtMs) as? Delivery.Committed)?.text
         } else null
 
         if (alreadyCommitted != null) {
@@ -270,18 +220,26 @@ class TurnRetryPolicy(
     }
 
     /**
-     * Decides the retry action after fetching the session event log before resending:
-     * if the user message already exists in the log, returns [Action.WaitForCommit] (DO NOT resend);
-     * otherwise returns [Action.Resend].
+     * Decides the retry action after fetching the session event log before resending.
+     *
+     * The check is anchored to THIS attempt ([attemptStartedAtMs]), not to the message
+     * text: an identical message from an earlier, already-answered turn must not make an
+     * undelivered attempt look delivered (which would skip the resend and then adopt the
+     * earlier turn's reply as the answer). If the attempt is in the log (answered or
+     * still running), returns [Action.WaitForCommit] (DO NOT resend); otherwise
+     * [Action.Resend].
      */
     fun onEventLogFetched(eventsJson: String?, sentText: String): Action {
-        return if (hasUserMessageInLog(eventsJson, sentText)) {
-            phase = Phase.WAITING_FOR_COMMIT
-            Action.WaitForCommit(commitWaitDeadlineMs)
-        } else {
-            phase = Phase.SENDING_RETRY
-            receivedFirstToken = false
-            Action.Resend
+        return when (deliveryOf(eventsJson, sentText, attemptStartedAtMs)) {
+            Delivery.NotDelivered -> {
+                phase = Phase.SENDING_RETRY
+                receivedFirstToken = false
+                Action.Resend
+            }
+            else -> {
+                phase = Phase.WAITING_FOR_COMMIT
+                Action.WaitForCommit(commitWaitDeadlineMs)
+            }
         }
     }
 

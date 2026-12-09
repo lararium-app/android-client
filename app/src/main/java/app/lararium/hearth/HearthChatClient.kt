@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -208,13 +209,15 @@ class HearthChatClient(
     private data class RecoveredMsg(
         val role: String,
         val text: String,
-        val seq: Int?
+        val seq: Int?,
+        val tsMs: Long?,
     )
 
     private suspend fun recoverDroppedTurn(
         client: LarariumClient,
         sessionId: String,
         sentText: String? = null,
+        sentAtMs: Long? = null,
     ): Pair<String?, Boolean> {
         return try {
             val root = client.events(sessionId, afterSeq = 0)
@@ -229,14 +232,23 @@ class HearthChatClient(
                     val role = obj.optString("role", "")
                     val text = obj.optString("text", "")
                     val seq = if (obj.has("seq") && !obj.isNull("seq")) obj.optInt("seq") else null
+                    val tsMs = runCatching { Instant.parse(obj.optString("ts", "")).toEpochMilli() }.getOrNull()
                     if (text.isNotBlank() && (role == "user" || role == "assistant")) {
-                        messages.add(RecoveredMsg(role, text, seq))
+                        messages.add(RecoveredMsg(role, text, seq, tsMs))
                     }
                 }
             }
 
+            // With [sentAtMs] the match is anchored to THIS attempt: an identical message
+            // from an earlier, already-answered turn is never adopted as this turn's reply
+            // (same rule as TurnRetryPolicy.deliveryOf). Without it, the caller derived
+            // [sentText] from the log's own last user message, so the last match is right.
+            val notBefore = sentAtMs?.minus(TurnRetryPolicy.CLOCK_SKEW_MS)
             val lastUserIndex = if (sentText != null) {
-                messages.indexOfLast { it.role == "user" && it.text.trim() == sentText.trim() }
+                messages.indexOfLast {
+                    it.role == "user" && it.text.trim() == sentText.trim() &&
+                        (notBefore == null || (it.tsMs != null && it.tsMs >= notBefore))
+                }
             } else {
                 messages.indexOfLast { it.role == "user" }
             }
@@ -271,11 +283,12 @@ class HearthChatClient(
         sessionId: String,
         deadlineMs: Long = recoveryBackoffMs.sum(),
         sentText: String? = null,
+        sentAtMs: Long? = null,
     ): String? {
         var inFlight = false
         var elapsed = 0L
 
-        val (initialRecovered, initialFlight) = recoverDroppedTurn(client, sessionId, sentText)
+        val (initialRecovered, initialFlight) = recoverDroppedTurn(client, sessionId, sentText, sentAtMs)
         lastInFlight = initialFlight
         if (initialRecovered != null) return initialRecovered
         inFlight = initialFlight
@@ -288,7 +301,7 @@ class HearthChatClient(
                 delay(step)
                 elapsed += step
             }
-            val (recovered, flight) = recoverDroppedTurn(client, sessionId, sentText)
+            val (recovered, flight) = recoverDroppedTurn(client, sessionId, sentText, sentAtMs)
             lastInFlight = flight
             if (recovered != null) return recovered
             inFlight = flight
@@ -301,7 +314,7 @@ class HearthChatClient(
             if (step <= 0L) break
             delay(step)
             elapsed += step
-            val (recovered, flight) = recoverDroppedTurn(client, sessionId, sentText)
+            val (recovered, flight) = recoverDroppedTurn(client, sessionId, sentText, sentAtMs)
             lastInFlight = flight
             if (recovered != null) return recovered
             inFlight = flight
@@ -319,9 +332,10 @@ class HearthChatClient(
         sessionId: String,
         deadlineMs: Long = 150_000L,
         sentText: String? = null,
+        sentAtMs: Long? = null,
     ): String? {
         val ep = currentEndpoint() ?: return null
-        return waitForTurnCommit(clientFactory(ep), sessionId, deadlineMs, sentText)
+        return waitForTurnCommit(clientFactory(ep), sessionId, deadlineMs, sentText, sentAtMs)
     }
 
     /**
@@ -336,8 +350,9 @@ class HearthChatClient(
         client: LarariumClient,
         sessionId: String,
         sentText: String,
+        sentAtMs: Long,
     ): Pair<String?, Boolean> {
-        val recovered = waitForTurnCommit(client, sessionId, recoveryBackoffMs.sum(), sentText)
+        val recovered = waitForTurnCommit(client, sessionId, recoveryBackoffMs.sum(), sentText, sentAtMs)
         return recovered to lastInFlight
     }
 
@@ -425,6 +440,9 @@ class HearthChatClient(
             activeAttemptGeneration = nextAttemptGeneration.incrementAndGet()
             activeTurnId = null
             val attemptGeneration = activeAttemptGeneration
+            // Anchor for any dropped-turn recovery below: the log entry for THIS attempt,
+            // never an earlier identical message.
+            val attemptStartedAtMs = System.currentTimeMillis()
 
             val accumulated = StringBuilder()
             var shouldRetry = false
@@ -476,7 +494,7 @@ class HearthChatClient(
 
                 if (!terminalDelivered && !shouldRetry) {
                     terminalDelivered = true
-                    val (recovered, inFlight) = recoverDroppedTurnAwait(client, sessionId, message)
+                    val (recovered, inFlight) = recoverDroppedTurnAwait(client, sessionId, message, attemptStartedAtMs)
                     if (recovered != null) {
                         onDone(recovered)
                     } else if (inFlight) {
@@ -495,7 +513,7 @@ class HearthChatClient(
                     shouldRetry = true
                 } else {
                     terminalDelivered = true
-                    val (recovered, inFlight) = recoverDroppedTurnAwait(client, sessionId, message)
+                    val (recovered, inFlight) = recoverDroppedTurnAwait(client, sessionId, message, attemptStartedAtMs)
                     if (recovered != null) {
                         onDone(recovered)
                     } else if (inFlight) {

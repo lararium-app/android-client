@@ -3,9 +3,9 @@ package app.lararium.hearth
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 
 /**
  * Pure JVM unit tests for [TurnRetryPolicy] (issues #45, #63).
@@ -71,33 +71,42 @@ class TurnRetryPolicyTest {
         assertEquals(TurnRetryPolicy.Phase.FAILED, policyFailBoth.phase)
     }
 
-    @Test
-    fun messageAlreadyPresentInEventLog_yieldsWaitForCommitNotResend() {
-        val policy = TurnRetryPolicy(retryDelayMs = 1_000L, commitWaitDeadlineMs = 150_000L)
-        policy.onSendStart()
+    private val t0 = 1_800_000_000_000L // fixed attempt start (epoch ms)
 
-        val failAction = policy.onZeroTokenClose()
-        assertEquals(TurnRetryPolicy.Action.CheckEventLogBeforeRetry(1_000L), failAction)
+    private fun iso(ms: Long) = Instant.ofEpochMilli(ms).toString()
 
-        val eventsWithUserMessage = JSONObject().apply {
-            put("in_flight", true)
+    private fun log(vararg entries: Triple<String, String, Long?>, inFlight: Boolean = false): String =
+        JSONObject().apply {
+            put("in_flight", inFlight)
             put(
                 "events",
                 JSONArray().apply {
-                    put(
-                        JSONObject().apply {
-                            put("t", "msg")
-                            put("role", "user")
-                            put("text", "tell me a story")
-                            put("seq", 1)
-                        }
-                    )
+                    entries.forEachIndexed { i, (role, text, ts) ->
+                        put(
+                            JSONObject().apply {
+                                put("t", "msg")
+                                put("role", role)
+                                put("text", text)
+                                put("seq", i + 1)
+                                if (ts != null) put("ts", iso(ts))
+                            }
+                        )
+                    }
                 }
             )
         }.toString()
 
-        assertTrue(TurnRetryPolicy.hasUserMessageInLog(eventsWithUserMessage, "tell me a story"))
-        assertFalse(TurnRetryPolicy.hasUserMessageInLog(eventsWithUserMessage, "different message"))
+    private fun failedFirstAttempt(): TurnRetryPolicy {
+        val policy = TurnRetryPolicy(retryDelayMs = 1_000L, commitWaitDeadlineMs = 150_000L, clock = { t0 })
+        policy.onSendStart()
+        assertEquals(TurnRetryPolicy.Action.CheckEventLogBeforeRetry(1_000L), policy.onZeroTokenClose())
+        return policy
+    }
+
+    @Test
+    fun messageAlreadyPresentInEventLog_yieldsWaitForCommitNotResend() {
+        val policy = failedFirstAttempt()
+        val eventsWithUserMessage = log(Triple("user", "tell me a story", t0 + 1_000L), inFlight = true)
 
         val decision = policy.onEventLogFetched(eventsWithUserMessage, "tell me a story")
         assertEquals(TurnRetryPolicy.Action.WaitForCommit(150_000L), decision)
@@ -109,9 +118,7 @@ class TurnRetryPolicyTest {
         assertEquals(TurnRetryPolicy.Phase.COMPLETED, policy.phase)
 
         // If wait-for-commit times out with null -> Fail
-        val timeoutPolicy = TurnRetryPolicy()
-        timeoutPolicy.onSendStart()
-        timeoutPolicy.onFailure("dropped")
+        val timeoutPolicy = failedFirstAttempt()
         assertEquals(
             TurnRetryPolicy.Action.WaitForCommit(150_000L),
             timeoutPolicy.onEventLogFetched(eventsWithUserMessage, "tell me a story")
@@ -121,6 +128,93 @@ class TurnRetryPolicyTest {
             timeoutPolicy.onCommitWaitResult(null, "still answering")
         )
         assertEquals(TurnRetryPolicy.Phase.FAILED, timeoutPolicy.phase)
+    }
+
+    // --- #182: recovery must match THIS attempt, never an earlier identical message ---
+
+    private val tenMinutesMs = 10 * 60_000L
+
+    @Test
+    fun identicalEarlierAnsweredMessage_isNotMistakenForUndeliveredAttempt_andIsResent() {
+        val policy = failedFirstAttempt()
+        // Same text sent and answered ten minutes ago; this attempt never reached the hearth.
+        val earlierOnly = log(
+            Triple("user", "use echo tool to say hello", t0 - tenMinutesMs),
+            Triple("assistant", "first answer", t0 - tenMinutesMs + 2_000L),
+        )
+
+        assertEquals(
+            TurnRetryPolicy.Action.Resend,
+            policy.onEventLogFetched(earlierOnly, "use echo tool to say hello")
+        )
+        assertEquals(TurnRetryPolicy.Phase.SENDING_RETRY, policy.phase)
+    }
+
+    @Test
+    fun identicalText_deliveredThisAttempt_waitsForCommitInsteadOfResending() {
+        val policy = failedFirstAttempt()
+        val earlierAndCurrent = log(
+            Triple("user", "continue", t0 - tenMinutesMs),
+            Triple("assistant", "first answer", t0 - tenMinutesMs + 2_000L),
+            Triple("user", "continue", t0 + 500L),
+        )
+
+        assertEquals(
+            TurnRetryPolicy.Action.WaitForCommit(150_000L),
+            policy.onEventLogFetched(earlierAndCurrent, "continue")
+        )
+    }
+
+    @Test
+    fun logEntryWithoutTimestamp_cannotBeProvenToBeThisAttempt_soItIsResent() {
+        val policy = failedFirstAttempt()
+        val untimed = log(Triple("user", "hi", null), Triple("assistant", "old", null))
+
+        assertEquals(TurnRetryPolicy.Action.Resend, policy.onEventLogFetched(untimed, "hi"))
+    }
+
+    @Test
+    fun attemptStart_isRecordedPerSend() {
+        var now = t0
+        val policy = TurnRetryPolicy(clock = { now })
+        assertEquals(0L, policy.attemptStartedAtMs)
+        policy.onSendStart()
+        assertEquals(t0, policy.attemptStartedAtMs)
+        now = t0 + 5_000L
+        policy.onSendStart()
+        assertEquals(t0 + 5_000L, policy.attemptStartedAtMs)
+    }
+
+    @Test
+    fun watchdog_doesNotAdoptAnEarlierIdenticalTurnsReply() {
+        val policy = TurnRetryPolicy(watchdogTimeoutMs = 45_000L, clock = { t0 })
+        policy.onSendStart()
+        val earlierOnly = log(
+            Triple("user", "ping", t0 - tenMinutesMs),
+            Triple("assistant", "stale answer", t0 - tenMinutesMs + 2_000L),
+        )
+
+        val action = policy.onWatchdogTick(45_000L, earlierOnly, "ping")
+
+        assertTrue("must fail visibly, not adopt the stale reply: $action", action is TurnRetryPolicy.Action.Fail)
+        assertEquals(TurnRetryPolicy.Phase.FAILED, policy.phase)
+    }
+
+    @Test
+    fun watchdog_completesWithThisAttemptsOwnReply() {
+        val policy = TurnRetryPolicy(watchdogTimeoutMs = 45_000L, clock = { t0 })
+        policy.onSendStart()
+        val both = log(
+            Triple("user", "ping", t0 - tenMinutesMs),
+            Triple("assistant", "stale answer", t0 - tenMinutesMs + 2_000L),
+            Triple("user", "ping", t0 + 100L),
+            Triple("assistant", "fresh answer", t0 + 30_000L),
+        )
+
+        assertEquals(
+            TurnRetryPolicy.Action.Complete("fresh answer"),
+            policy.onWatchdogTick(45_000L, both, "ping")
+        )
     }
 
     @Test
