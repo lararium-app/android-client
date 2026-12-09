@@ -140,4 +140,35 @@ object PairingLink {
 
         return Endpoint(host.trimEnd('/'), token, name) to null
     }
+
+    /**
+     * Parses the web-dashboard link hearthd prints on first boot and from
+     * `hearthd token create`: `scheme://host[:port]/#<token>` (issue #160).
+     *
+     * Only for the manual paste field — the QR / deep-link intake keeps using [parse] —
+     * and fail-closed exactly like it: the token must match [TOKEN_RE] and the endpoint
+     * must pass [EndpointPolicy] (https anywhere; cleartext http only on LAN/tailnet).
+     * Anything unexpected (user-info, a path or query, a missing fragment) is rejected
+     * rather than guessed at.
+     */
+    fun parseDashboardLink(link: String): Pair<Endpoint, String?>? {
+        val trimmed = link.trim()
+        if (trimmed.isEmpty() || CONTROL_RE.containsMatchIn(trimmed)) return null
+        val uri = try { java.net.URI(trimmed) } catch (_: Exception) { return null }
+
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+        if (uri.rawUserInfo != null || uri.rawQuery != null) return null
+        if (!uri.rawPath.isNullOrEmpty() && uri.rawPath != "/") return null
+
+        val token = uri.rawFragment ?: return null
+        if (!TOKEN_RE.matches(token)) return null
+
+        val authority = if (uri.port >= 0) "${host.lowercase()}:${uri.port}" else host.lowercase()
+        val base = "$scheme://$authority"
+        EndpointPolicy.rejectReason(base)?.let { return null }
+
+        return Endpoint(base, token, host) to null
+    }
 }

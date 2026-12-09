@@ -83,7 +83,10 @@ object PairHearthLogic {
 
         if (rawLink.isNotEmpty()) {
             classifyOneTimeCode(rawLink, effectiveBaseUrl)?.let { return it }
-            val parsed = PairingLink.parse(rawLink)
+            // The manual paste field also accepts the dashboard link hearthd prints
+            // (`http(s)://host[:port]/#<token>`, issue #160); the QR / deep-link intake
+            // path does not, so its surface is unchanged.
+            val parsed = PairingLink.parse(rawLink) ?: PairingLink.parseDashboardLink(rawLink)
             return if (parsed != null) {
                 PairHearthAction.DirectEndpoint(parsed.first)
             } else {
