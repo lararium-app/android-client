@@ -68,6 +68,7 @@ import app.lararium.hearth.PairingLink
 import app.lararium.hearth.rails.service.DevicePairingController
 import app.lararium.hearth.badge.BadgeLogic
 import app.lararium.hearth.badge.HearthBadgeState
+import app.lararium.util.AppForeground
 import app.lararium.security.SecureKeyManager
 import app.lararium.ui.approvals.ApprovalsScreen
 import app.lararium.ui.connectors.ConnectorsScreen
@@ -248,6 +249,7 @@ class MainActivity : FragmentActivity() {
     
     override fun onStart() {
         super.onStart()
+        AppForeground.set(true)
         AppLock.onForeground(System.currentTimeMillis())
         if (AppLock.policy.canReachHearth()) {
             val app = applicationContext as AssistantApplication
@@ -261,6 +263,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        AppForeground.set(false)
         CustosLive.stop()
     }
 
@@ -349,6 +352,20 @@ class MainActivity : FragmentActivity() {
                         while (true) {
                             HearthBadgeState.refresh(context)
                             delay(BADGE_REFRESH_MS)
+                        }
+                    }
+                }
+
+                // Live card events keep the badge exact between polls: a card that settles or
+                // expires clears it at once (issue #161).
+                LaunchedEffect(Unit) {
+                    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        CustosLive.deltas.collect { delta ->
+                            when (delta) {
+                                is CustosLive.Delta.ReplaceAll -> HearthBadgeState.publish(delta.cards.map { it.id })
+                                is CustosLive.Delta.Upsert -> HearthBadgeState.onCardPending(delta.card.id)
+                                is CustosLive.Delta.Gone -> HearthBadgeState.onCardGone(delta.id)
+                            }
                         }
                     }
                 }

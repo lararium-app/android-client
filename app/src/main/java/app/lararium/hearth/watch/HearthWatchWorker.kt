@@ -52,7 +52,7 @@ class HearthWatchWorker(
             }
             val updatedNotified = (notifiedCards - diff.prune) + diff.notify.map { it.id }.toSet()
             store.replaceNotifiedCards(updatedNotified)
-            HearthBadgeState.publish(pendingCards.size)
+            HearthBadgeState.publish(pendingCards.map { it.id })
 
             // 2. Check sessions for assistant replies
             val sessionsArray = client.listSessions()
