@@ -252,4 +252,86 @@ class PairHearthLogicTest {
             PairingLink.normalizeDev1Code("  DEV1_AbCdEf0123456789XyZw  "),
         )
     }
+
+    // --- issue #160: the dashboard link hearthd prints is accepted in the paste field ---
+
+    private val dashToken = "lar1_AbC-_123xyz"
+
+    private fun paste(link: String) =
+        PairHearthLogic.resolve(pairingLink = link, serverUrl = "", token = "")
+
+    private val invalid = PairHearthAction.Invalid(PairHearthInputError.INVALID_INPUT)
+
+    @Test
+    fun dashboardLink_https_pairsWithHostAndToken() {
+        val action = paste("https://hearth.example.com/#$dashToken")
+        val ep = (action as PairHearthAction.DirectEndpoint).endpoint
+        assertEquals("https://hearth.example.com", ep.baseUrl)
+        assertEquals(dashToken, ep.token)
+    }
+
+    @Test
+    fun dashboardLink_localHttpWithPort_isTheLineHearthdPrintsOnFirstBoot() {
+        val ep = (paste("http://localhost:7717/#$dashToken") as PairHearthAction.DirectEndpoint).endpoint
+        assertEquals("http://localhost:7717", ep.baseUrl)
+        assertEquals(dashToken, ep.token)
+        val loop = (paste("http://127.0.0.1:7717/#$dashToken") as PairHearthAction.DirectEndpoint).endpoint
+        assertEquals("http://127.0.0.1:7717", loop.baseUrl)
+    }
+
+    @Test
+    fun dashboardLink_toleratesSurroundingWhitespaceAndMissingTrailingSlash() {
+        val withSlash = paste("  https://hearth.example.com:8443/#$dashToken\n")
+        val withoutSlash = paste("https://hearth.example.com:8443#$dashToken")
+        assertEquals(withSlash, withoutSlash)
+        assertEquals(
+            "https://hearth.example.com:8443",
+            (withSlash as PairHearthAction.DirectEndpoint).endpoint.baseUrl,
+        )
+    }
+
+    @Test
+    fun dashboardLink_lowercasesSchemeAndHost() {
+        val ep = (paste("HTTPS://Hearth.Example.com/#$dashToken") as PairHearthAction.DirectEndpoint).endpoint
+        assertEquals("https://hearth.example.com", ep.baseUrl)
+    }
+
+    @Test
+    fun dashboardLink_publicCleartextHttp_isStillRejected() {
+        assertEquals(invalid, paste("http://hearth.example.com/#$dashToken"))
+    }
+
+    @Test
+    fun dashboardLink_badOrMissingToken_isRejected() {
+        assertEquals(invalid, paste("https://hearth.example.com/"))
+        assertEquals(invalid, paste("https://hearth.example.com/#"))
+        assertEquals(invalid, paste("https://hearth.example.com/#abc"))
+        assertEquals(invalid, paste("https://hearth.example.com/#lar2_AbC"))
+        assertEquals(invalid, paste("https://hearth.example.com/#lar1_bad token"))
+    }
+
+    @Test
+    fun dashboardLink_unexpectedShapes_areRejectedNotGuessedAt() {
+        assertEquals(invalid, paste("https://hearth.example.com/app#$dashToken"))
+        assertEquals(invalid, paste("https://hearth.example.com/?x=1#$dashToken"))
+        assertEquals(invalid, paste("https://user:pw@hearth.example.com/#$dashToken"))
+        assertEquals(invalid, paste("ftp://hearth.example.com/#$dashToken"))
+        assertEquals(invalid, paste("https:///#$dashToken"))
+        assertEquals(invalid, paste("https://hearth.example.com/#$dashToken\u0007"))
+    }
+
+    @Test
+    fun dashboardLink_isOnlyForThePasteField_theDeepLinkParserStillRefusesIt() {
+        assertEquals(null, PairingLink.parse("https://hearth.example.com/#$dashToken"))
+        assertEquals(null, PairingLink.parse("http://localhost:7717/#$dashToken"))
+    }
+
+    @Test
+    fun larariumPairLink_isUnchanged() {
+        val link = "lararium://pair?host=" + java.net.URLEncoder.encode("https://hearth.example.com", "UTF-8") +
+            "&token=" + dashToken
+        val ep = (paste(link) as PairHearthAction.DirectEndpoint).endpoint
+        assertEquals("https://hearth.example.com", ep.baseUrl)
+        assertEquals(dashToken, ep.token)
+    }
 }
