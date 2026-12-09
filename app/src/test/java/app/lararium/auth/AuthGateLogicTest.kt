@@ -167,6 +167,7 @@ class AuthGateLogicTest {
         // Always-destructive verbs prompt even when not replacing an existing secret
         assertTrue(AuthGateLogic.isDestructiveVerb(ScaryVerb.CONNECTOR_DELETE))
         assertTrue(AuthGateLogic.isDestructiveVerb(ScaryVerb.HEARTH_UNPAIR_CLEAR))
+        assertTrue(AuthGateLogic.isDestructiveVerb(ScaryVerb.HEARTH_REMOVE_ALL_DEVICES))
         assertTrue(AuthGateLogic.isDestructiveVerb(ScaryVerb.DEVICE_RAILS_REPAIR_CLEAR))
         assertTrue(AuthGateLogic.isDestructiveVerb(ScaryVerb.DEVICE_RAILS_UNPAIR_CLEAR))
 
