@@ -40,7 +40,10 @@ import app.lararium.hearth.SendGate
 import app.lararium.hearth.HearthEvent
 import app.lararium.hearth.TurnRetryPolicy
 import app.lararium.hearth.chatLaneFor
+import app.lararium.hearth.watch.CardInfo
+import app.lararium.hearth.watch.HearthNotifier
 import app.lararium.hearth.watch.ReplyPreview
+import app.lararium.hearth.watch.TurnApprovalNotice
 import app.lararium.hearth.watch.WatchLogic
 import app.lararium.hearth.watch.WatchStore
 import app.lararium.llm.ChatSession
@@ -48,6 +51,7 @@ import app.lararium.security.SecureKeyManager
 import app.lararium.storage.ChatHistoryManager
 import app.lararium.tts.TTSManager
 import app.lararium.ui.CompactAssistantActivity
+import app.lararium.util.AppForeground
 import app.lararium.util.BalLaunch
 import app.lararium.ui.DrawerLogic
 import app.lararium.ui.FailedSend
@@ -120,6 +124,45 @@ class AssistantService : Service() {
     // Drives the in-chat "Waiting for your approval" row; it is a status, never reply text.
     private val _awaitingApproval = MutableStateFlow(false)
     val awaitingApproval: StateFlow<Boolean> = _awaitingApproval.asStateFlow()
+
+    // The approval the current turn is waiting on, and the notification posted for it
+    // when the app was not on screen (issue #164). Touched from the stream callback and
+    // from the foreground observer, hence the lock.
+    private val turnApprovalLock = Any()
+    private var pendingTurnCard: CardInfo? = null
+    private var turnCardNotifiedId: String? = null
+
+    private fun postPendingTurnCardIfBackground() {
+        synchronized(turnApprovalLock) {
+            val card = pendingTurnCard
+            if (!TurnApprovalNotice.shouldNotify(card, AppForeground.visible.value)) return
+            if (card == null || turnCardNotifiedId == card.id) return
+            HearthNotifier.notifyCard(applicationContext, card)
+            turnCardNotifiedId = card.id
+        }
+    }
+
+    private fun clearPendingTurnCard() {
+        synchronized(turnApprovalLock) {
+            val id = turnCardNotifiedId
+            pendingTurnCard = null
+            turnCardNotifiedId = null
+            if (id != null) HearthNotifier.cancelPendingCard(applicationContext, id)
+        }
+    }
+
+    private fun onAppVisibilityChanged(visible: Boolean) {
+        if (!visible) {
+            postPendingTurnCardIfBackground()
+            return
+        }
+        // The in-chat approval row takes over once the user is back in the app.
+        synchronized(turnApprovalLock) {
+            val id = turnCardNotifiedId ?: return
+            turnCardNotifiedId = null
+            HearthNotifier.cancelPendingCard(applicationContext, id)
+        }
+    }
 
     /**
      * The user's Retry. Never re-sends a turn the hearth already accepted: it first asks the
@@ -249,7 +292,11 @@ class AssistantService : Service() {
         Log.i(TAG, "AssistantService created")
         
         val app = application as AssistantApplication
-        
+
+        serviceScope.launch {
+            AppForeground.visible.collect { onAppVisibilityChanged(it) }
+        }
+
         audioCaptureManager = AudioCaptureManager(this)
         voskTranscriber = VoskTranscriber(this)
         speechRecognizerManager = SpeechRecognizerManager(this)
@@ -855,6 +902,7 @@ class AssistantService : Service() {
             streamHearthTurn(query)
         } finally {
             _awaitingApproval.value = false
+            clearPendingTurnCard()
         }
     }
 
@@ -884,6 +932,14 @@ class AssistantService : Service() {
                                 activeSessionId = hearthChatClient.lastActiveSessionId()
                                 // Any event after the approval request means the wait is over.
                                 _awaitingApproval.value = turnEvent is HearthEvent.ApprovalRequest
+                                if (turnEvent is HearthEvent.ApprovalRequest) {
+                                    synchronized(turnApprovalLock) {
+                                        pendingTurnCard = TurnApprovalNotice.cardFrom(turnEvent.raw)
+                                    }
+                                    postPendingTurnCardIfBackground()
+                                } else {
+                                    clearPendingTurnCard()
+                                }
                                 if (!connectionMachine.isStale(epochAtSend)) {
                                     dispatchConnectionEvent(ConnectionEvent.TurnEvent)
                                 }

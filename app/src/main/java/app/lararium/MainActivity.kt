@@ -68,6 +68,7 @@ import app.lararium.hearth.PairingLink
 import app.lararium.hearth.rails.service.DevicePairingController
 import app.lararium.hearth.badge.BadgeLogic
 import app.lararium.hearth.badge.HearthBadgeState
+import app.lararium.util.AppForeground
 import app.lararium.security.SecureKeyManager
 import app.lararium.ui.approvals.ApprovalsScreen
 import app.lararium.ui.connectors.ConnectorsScreen
@@ -248,6 +249,7 @@ class MainActivity : FragmentActivity() {
     
     override fun onStart() {
         super.onStart()
+        AppForeground.set(true)
         AppLock.onForeground(System.currentTimeMillis())
         if (AppLock.policy.canReachHearth()) {
             val app = applicationContext as AssistantApplication
@@ -261,6 +263,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        AppForeground.set(false)
         CustosLive.stop()
     }
 

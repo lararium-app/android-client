@@ -31,6 +31,24 @@ object HearthNotifier {
      */
     fun cardVisibility(): Int = NotificationCompat.VISIBILITY_SECRET
 
+    /**
+     * Text shown on a secured lock screen in place of a pending card (issue #164).
+     * Deliberately generic: no tool name, arguments, destination or lane.
+     */
+    const val CARD_PUBLIC_TEXT = "Approval needed \u2014 open Lararium"
+
+    /** Marks a notification as the still-pending card (vs. a confirmation or error). */
+    const val EXTRA_PENDING_CARD = "lararium_pending_card"
+
+    /**
+     * Lock-screen visibility for a PENDING card (issue #164). SECRET hid the approval
+     * entirely, so a locked, unattended phone let it expire unseen. PRIVATE shows only
+     * [CARD_PUBLIC_TEXT] (via the public version) until the device is unlocked; the
+     * Allow/Deny actions still require authentication. Confirmations and errors keep
+     * [cardVisibility] (SECRET), since they name the lane.
+     */
+    fun pendingCardVisibility(): Int = NotificationCompat.VISIBILITY_PRIVATE
+
     const val REPLY_PUBLIC_TEXT = "Lararium: new message"
 
     /**
@@ -124,6 +142,16 @@ object HearthNotifier {
             denyPendingIntent,
         ).setAuthenticationRequired(true).build()
 
+        // What a secured lock screen shows instead of the card: no tool, arguments or
+        // actions, only that something needs approval (issue #164).
+        val publicVersion = NotificationCompat.Builder(context, CHANNEL_CARDS)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Lararium")
+            .setContentText(CARD_PUBLIC_TEXT)
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .build()
+
         val notification = NotificationCompat.Builder(context, CHANNEL_CARDS)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("Lararium needs your approval")
@@ -132,15 +160,20 @@ object HearthNotifier {
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            // Approval cards never render on a secured lock screen (issue #8).
-            .setVisibility(cardVisibility())
+            // The same card can be posted by the live turn stream and by the background
+            // poll; re-posting updates in place and must not alert twice.
+            .setOnlyAlertOnce(true)
+            // PRIVATE + public version: the lock screen shows only CARD_PUBLIC_TEXT.
+            .setVisibility(pendingCardVisibility())
+            .setPublicVersion(publicVersion)
+            .addExtras(android.os.Bundle().apply { putBoolean(EXTRA_PENDING_CARD, true) })
             .addAction(allowOnceAction)
             .addAction(denyAction)
             .build()
 
-        // Unlock gating: platform notifications have no auth-required field;
-        // only Actions do (API 30+, applied above), and VISIBILITY_PRIVATE
-        // above keeps the content off the secured lock screen (issue #8).
+        // Unlock gating: only Actions can require authentication (API 30+, applied
+        // above); the public version above keeps the card's content off a secured
+        // lock screen (issues #8, #164).
 
         runCatching {
             NotificationManagerCompat.from(context).notify(notifId, notification)
@@ -155,6 +188,22 @@ object HearthNotifier {
     fun cancelCard(context: Context, cardId: String) {
         runCatching {
             NotificationManagerCompat.from(context).cancel(WatchLogic.cardNotificationId(cardId))
+        }
+    }
+
+    /**
+     * Cancels the notification for [cardId] only while it is still the PENDING card.
+     * A confirmation or error notification posted under the same id (the user already
+     * answered from the notification) is left alone.
+     */
+    fun cancelPendingCard(context: Context, cardId: String) {
+        runCatching {
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            val id = WatchLogic.cardNotificationId(cardId)
+            val stillPending = nm.activeNotifications.any {
+                it.id == id && it.notification.extras.getBoolean(EXTRA_PENDING_CARD, false)
+            }
+            if (stillPending) NotificationManagerCompat.from(context).cancel(id)
         }
     }
 
