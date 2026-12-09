@@ -139,7 +139,7 @@ class AssistantService : Service() {
                     _assistantState.value = AssistantState.Responding
                     val sid = hearthChatClient.lastActiveSessionId()
                     val committed = if (sid != null) {
-                        hearthChatClient.waitForTurnCommit(sid, 150_000L, failed.query)
+                        hearthChatClient.waitForTurnCommit(sid, 150_000L, failed.query, failed.sentAtMs)
                     } else null
                     if (committed != null) {
                         finalizeResponse(committed, emptyList())
@@ -1044,7 +1044,7 @@ class AssistantService : Service() {
                     is TurnRetryPolicy.Action.WaitForCommit -> {
                         val sid = hearthChatClient.lastActiveSessionId()
                         val committed = if (sid != null) {
-                            hearthChatClient.waitForTurnCommit(sid, next.deadlineMs, query)
+                            hearthChatClient.waitForTurnCommit(sid, next.deadlineMs, query, policy.attemptStartedAtMs)
                         } else null
                         if (sid != null && committed != null) {
                             val seenSeq = hearthChatClient.lastTurnSeq

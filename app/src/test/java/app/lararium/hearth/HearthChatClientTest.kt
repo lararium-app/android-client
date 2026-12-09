@@ -7,6 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.Instant
 import java.io.IOException
 
 /**
@@ -774,12 +775,14 @@ class HearthChatClientTest {
                             put("role", "user")
                             put("text", "hello hearth")
                             put("seq", 1)
+                            put("ts", Instant.now().toString())
                         })
                         put(JSONObject().apply {
                             put("t", "msg")
                             put("role", "assistant")
                             put("text", "recovered reply")
                             put("seq", 2)
+                            put("ts", Instant.now().toString())
                         })
                     })
                 }
@@ -842,6 +845,7 @@ class HearthChatClientTest {
                             put("role", "user")
                             put("text", "tell me about this repo")
                             put("seq", 1)
+                            put("ts", Instant.now().toString())
                         })
                         if (eventsCalled >= 2) {
                             put(JSONObject().apply {
@@ -849,6 +853,7 @@ class HearthChatClientTest {
                                 put("role", "assistant")
                                 put("text", "Full committed answer.")
                                 put("seq", 2)
+                            put("ts", Instant.now().toString())
                             })
                         }
                     })
@@ -1026,12 +1031,14 @@ class HearthChatClientTest {
                             put("role", "user")
                             put("text", "test query")
                             put("seq", 1)
+                            put("ts", Instant.now().toString())
                         })
                         put(JSONObject().apply {
                             put("t", "msg")
                             put("role", "assistant")
                             put("text", "qa recovered reply")
                             put("seq", 2)
+                            put("ts", Instant.now().toString())
                         })
                     })
                 }
@@ -1351,5 +1358,102 @@ class HearthChatClientTest {
         assertEquals("committed after cold start", committed)
         assertEquals(3, polls)
         assertEquals(2, chatClient.lastTurnSeq)
+    }
+
+    // --- #182: a dropped-turn recovery must match THIS attempt, not an earlier identical message ---
+
+    private fun recoveryLog(vararg msgs: Triple<String, String, Instant>): JSONObject =
+        JSONObject().apply {
+            put("in_flight", false)
+            put("events", JSONArray().apply {
+                msgs.forEachIndexed { i, (role, text, ts) ->
+                    put(JSONObject().apply {
+                        put("t", "msg")
+                        put("role", role)
+                        put("text", text)
+                        put("seq", i + 1)
+                        put("ts", ts.toString())
+                    })
+                }
+            })
+        }
+
+    private fun streamWithLog(log: JSONObject, message: String): Triple<List<String>, List<String>, Int> = runBlocking {
+        val prefs = FakeSharedPreferences()
+        prefs.edit().putString("hearth_session_id", "s-identical").apply()
+        val fakeClient = object : LarariumClient(endpoint) {
+            override suspend fun streamTurn(
+                id: String,
+                text: String,
+                approval: JSONObject?,
+                onEvent: (HearthEvent) -> Unit
+            ) {
+                // The stream ends cleanly with NO terminal event: the client must recover.
+            }
+
+            override suspend fun events(id: String, afterSeq: Int): JSONObject = log
+        }
+        val chatClient = HearthChatClient(
+            endpointProvider = { endpoint },
+            prefs = prefs,
+            clientFactory = { fakeClient }
+        )
+        val done = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        chatClient.streamChat(
+            message = message,
+            onDelta = {},
+            onDone = { done.add(it) },
+            onError = { errors.add(it) }
+        )
+        Triple(done.toList(), errors.toList(), chatClient.lastTurnSeq ?: -1)
+    }
+
+    @Test
+    fun recoverDroppedTurn_identicalEarlierAnsweredMessage_isNotAdoptedAsThisAttemptsReply() {
+        val tenMinutesAgo = Instant.now().minusSeconds(600)
+        val log = recoveryLog(
+            Triple("user", "use echo tool to say hello", tenMinutesAgo),
+            Triple("assistant", "first answer", tenMinutesAgo.plusSeconds(2)),
+        )
+
+        val (done, errors, _) = streamWithLog(log, "use echo tool to say hello")
+
+        assertTrue("the earlier turn's reply must not be delivered: $done", done.isEmpty())
+        assertEquals("the attempt is reported as lost, visibly", 1, errors.size)
+    }
+
+    @Test
+    fun recoverDroppedTurn_identicalMessage_recoversThisAttemptsOwnReply() {
+        val tenMinutesAgo = Instant.now().minusSeconds(600)
+        val now = Instant.now()
+        val log = recoveryLog(
+            Triple("user", "continue", tenMinutesAgo),
+            Triple("assistant", "first answer", tenMinutesAgo.plusSeconds(2)),
+            Triple("user", "continue", now),
+            Triple("assistant", "second answer", now.plusSeconds(3)),
+        )
+
+        val (done, errors, seq) = streamWithLog(log, "continue")
+
+        assertEquals(listOf("second answer"), done)
+        assertTrue(errors.isEmpty())
+        assertEquals(4, seq)
+    }
+
+    @Test
+    fun recoverDroppedTurn_replyWithoutTimestamp_isNotRecovered() {
+        val log = JSONObject().apply {
+            put("in_flight", false)
+            put("events", JSONArray().apply {
+                put(JSONObject().apply { put("t", "msg"); put("role", "user"); put("text", "hi"); put("seq", 1) })
+                put(JSONObject().apply { put("t", "msg"); put("role", "assistant"); put("text", "old"); put("seq", 2) })
+            })
+        }
+
+        val (done, errors, _) = streamWithLog(log, "hi")
+
+        assertTrue("an entry that cannot be tied to this attempt must not be adopted: $done", done.isEmpty())
+        assertEquals(1, errors.size)
     }
 }
