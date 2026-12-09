@@ -2,7 +2,9 @@ package app.lararium.ui.approvals
 
 import app.lararium.hearth.watch.CardInfo
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -157,5 +159,43 @@ class ApprovalsLogicTest {
 
         val list = listOf(CardInfo("c1", "a", "b", "c", "d", "e"))
         assertEquals(list, ApprovalsLogic.sortCards(list))
+    }
+
+    // --- leave the Approvals screen once the last pending card is answered ---
+
+    private fun card(id: String) = CardInfo(id, "", "", "", "mcp__echorail__echo", "message=hi")
+
+    @Test
+    fun leave_whenTheLastCardIsSettled() {
+        assertTrue(shouldLeaveAfterResolve(ResolveOutcome.Settled, emptyList()))
+        assertTrue(shouldLeaveAfterResolve(ResolveOutcome.Settled, null))
+    }
+
+    @Test
+    fun stay_whenOtherCardsAreStillPending() {
+        assertFalse(shouldLeaveAfterResolve(ResolveOutcome.Settled, listOf(card("other"))))
+    }
+
+    @Test
+    fun stay_whenTheCardWasAlreadySettledElsewhere_soTheMessageIsSeen() {
+        assertFalse(shouldLeaveAfterResolve(ResolveOutcome.Gone("Already answered somewhere else."), emptyList()))
+    }
+
+    @Test
+    fun stay_whenTheAnswerCouldNotBeSent_soTheUserCanRetry() {
+        assertFalse(shouldLeaveAfterResolve(ResolveOutcome.Retryable("Can't reach your hearth."), listOf(card("c1"))))
+        assertFalse(shouldLeaveAfterResolve(ResolveOutcome.Retryable("Can't reach your hearth."), emptyList()))
+    }
+
+    @Test
+    fun resolveStatus200_isSettled_andLeavesWhenNothingRemains() {
+        val outcome = classifyResolve(200, "")
+        assertTrue(shouldLeaveAfterResolve(outcome, emptyList()))
+    }
+
+    @Test
+    fun resolveNotFound_isGone_andDoesNotLeave() {
+        val outcome = classifyResolve(404, """{"error":"no_such_card"}""")
+        assertFalse(shouldLeaveAfterResolve(outcome, emptyList()))
     }
 }

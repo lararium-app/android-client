@@ -143,14 +143,21 @@ fun ApprovalsScreen(onBack: () -> Unit) {
                                 // drop the row, remember the answer, cancel its pending
                                 // notification, and refresh the badge (issue #169).
                                 CardActionReceiver.markCardResolved(cardId)
+                                var leave = false
                                 withContext(Dispatchers.Main) {
                                     cards = cards?.filterNot { it.id == cardId }
                                     HearthNotifier.cancelCard(context, cardId)
+                                    // Update the badge now rather than after a network round trip,
+                                    // so it is already right if this screen closes below.
+                                    HearthBadgeState.onCardGone(cardId)
                                     if (outcome is ResolveOutcome.Gone) {
                                         snackbarHostState.showSnackbar(outcome.message)
                                     }
+                                    // Answered the last pending card: go back to where the user was.
+                                    leave = shouldLeaveAfterResolve(outcome, cards)
+                                    if (leave) onBack()
                                 }
-                                HearthBadgeState.refresh(context)
+                                if (!leave) HearthBadgeState.refresh(context)
                             }
                         }
                     } catch (e: Exception) {
