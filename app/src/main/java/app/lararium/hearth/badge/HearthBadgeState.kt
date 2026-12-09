@@ -18,31 +18,67 @@ object HearthBadgeState {
     private val _pending = MutableStateFlow(BadgeLogic.NO_BADGE)
     val pending: StateFlow<Int> = _pending.asStateFlow()
 
-    /**
-     * Publishes a freshly polled pending count (issue #169: the watcher just fetched
-     * the authoritative card list, so the badge should reflect it immediately).
-     */
-    fun publish(count: Int) {
-        _pending.value = count
+    private val tracker = BadgeLogic.Tracker()
+
+    private fun publishLocked() {
+        _pending.value = tracker.display()
     }
 
     /**
-     * Fetches the current card count. Network or parse failures leave the
-     * last-known count untouched; being unpaired clears the badge.
+     * Publishes a freshly polled card list (issue #169: the watcher just fetched the
+     * authoritative card list, so the badge should reflect it immediately).
+     */
+    @Synchronized
+    fun publish(cardIds: Collection<String>) {
+        tracker.snapshot(cardIds)
+        publishLocked()
+    }
+
+    /** A live card event: the card is (still) pending (issue #161). */
+    @Synchronized
+    fun onCardPending(id: String) {
+        tracker.upsert(id)
+        publishLocked()
+    }
+
+    /** A live card event: the card settled or expired (issue #161). */
+    @Synchronized
+    fun onCardGone(id: String) {
+        tracker.gone(id)
+        publishLocked()
+    }
+
+    /**
+     * Fetches the current card list. A failed or unreadable refresh no longer keeps the
+     * last count forever: after [BadgeLogic.FAILURE_THRESHOLD] consecutive failures the
+     * badge reports unknown (issue #161). Being unpaired clears it.
      */
     suspend fun refresh(context: Context) {
         val ep = SecureKeyManager(context.applicationContext).getHearthEndpoint()
         if (ep == null) {
-            _pending.value = BadgeLogic.NO_BADGE
+            clear()
             return
         }
         try {
             val raw = LarariumClient(Endpoint(ep.first, ep.second, ep.third)).custosCards()
-            BadgeLogic.countPending(raw)?.let { _pending.value = it }
+            val ids = BadgeLogic.pendingIds(raw)
+            if (ids != null) publish(ids) else refreshFailed()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            // keep last-known count
+            refreshFailed()
         }
+    }
+
+    @Synchronized
+    private fun refreshFailed() {
+        tracker.refreshFailed()
+        publishLocked()
+    }
+
+    @Synchronized
+    private fun clear() {
+        tracker.reset()
+        publishLocked()
     }
 }

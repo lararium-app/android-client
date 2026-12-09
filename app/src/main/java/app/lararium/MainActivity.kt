@@ -353,6 +353,20 @@ class MainActivity : FragmentActivity() {
                     }
                 }
 
+                // Live card events keep the badge exact between polls: a card that settles or
+                // expires clears it at once (issue #161).
+                LaunchedEffect(Unit) {
+                    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        CustosLive.deltas.collect { delta ->
+                            when (delta) {
+                                is CustosLive.Delta.ReplaceAll -> HearthBadgeState.publish(delta.cards.map { it.id })
+                                is CustosLive.Delta.Upsert -> HearthBadgeState.onCardPending(delta.card.id)
+                                is CustosLive.Delta.Gone -> HearthBadgeState.onCardGone(delta.id)
+                            }
+                        }
+                    }
+                }
+
                 val chatViewModel = this.chatViewModel
                 val boundService by chatViewModel.assistantService.collectAsStateWithLifecycle()
                 val navController = rememberNavController()
