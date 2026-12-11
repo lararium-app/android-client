@@ -156,7 +156,7 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
-    testImplementation("io.mockk:mockk:1.14.12")
+    testImplementation("io.mockk:mockk:1.14.13")
     // JVM unit tests otherwise get android.jar's stubbed org.json (every call
     // throws "not mocked"); this puts the real implementation on the TEST
     // classpath only — the APK keeps the platform one.
