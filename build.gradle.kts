@@ -8,7 +8,7 @@ buildscript {
         // 2.2.10 at runtime. Pin the KGP to the same version as the Compose
         // compiler plugin below (the Compose compiler must match the Kotlin
         // compiler version). See https://kotl.in/gradle/agp-built-in-kotlin
-        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21")
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.0")
     }
 }
 plugins {
