@@ -108,3 +108,15 @@ fun classifyResolve(status: Int, body: String): ResolveOutcome {
  * Sorts custody cards. The server order is authoritative; returns the input list unchanged.
  */
 fun sortCards(cards: List<CardInfo>): List<CardInfo> = cards
+
+/**
+ * Whether the Approvals screen should close itself after the user answered a card:
+ * only when that answer was accepted ([ResolveOutcome.Settled]) and nothing else is
+ * pending, so the user lands back where they were instead of on an empty tray.
+ *
+ * Deliberately not for [ResolveOutcome.Gone] (the screen shows why the answer was not
+ * needed, and closing would discard that message) or [ResolveOutcome.Retryable] (the
+ * card stays for another try). Never triggered by merely opening an empty screen.
+ */
+fun shouldLeaveAfterResolve(outcome: ResolveOutcome, remaining: List<CardInfo>?): Boolean =
+    outcome is ResolveOutcome.Settled && remaining.isNullOrEmpty()
