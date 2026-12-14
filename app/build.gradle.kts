@@ -33,8 +33,8 @@ android {
         applicationId = "app.lararium"
         minSdk = 26
         targetSdk = 36
-        versionCode = 51
-        versionName = "0.11.26-alpha"
+        versionCode = 52
+        versionName = "0.11.27-alpha"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
