@@ -28,6 +28,7 @@ val hasReleaseSigning = configuredReleaseSigningProperties.size == releaseSignin
 android {
     namespace = "app.lararium"
     compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         applicationId = "app.lararium"
