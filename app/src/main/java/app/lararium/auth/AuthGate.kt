@@ -18,6 +18,7 @@ enum class ScaryVerb(val defaultTitle: String, val alwaysDestructive: Boolean) {
     DEVICE_ACTION_APPROVE("Approve Device Action", false),
     HEARTH_PAIR_WRITE("Pair Hearth", false),
     HEARTH_UNPAIR_CLEAR("Unpair Hearth", true),
+    HEARTH_REMOVE_ALL_DEVICES("Remove All Devices", true),
     DEVICE_RAILS_PAIR_WRITE("Pair Device Rails", false),
     DEVICE_RAILS_REPAIR_CLEAR("Re-pair Device Rails", true),
     DEVICE_RAILS_UNPAIR_CLEAR("Forget Hearth", true)

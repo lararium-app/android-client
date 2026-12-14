@@ -57,7 +57,10 @@ import app.lararium.tts.TTSManager
 import app.lararium.BuildConfig
 import app.lararium.R
 import app.lararium.hearth.Endpoint
+import app.lararium.hearth.devices.DevicesClient
+import app.lararium.hearth.devices.RemoveAllDevices
 import app.lararium.hearth.rails.service.DevicePairingController
+import app.lararium.hearth.rails.service.DevicePairingStore
 import app.lararium.hearth.rails.service.DeviceRailService
 import app.lararium.hearth.rails.ui.PairingValidation
 import app.lararium.hearth.HearthChatClient
@@ -108,6 +111,20 @@ fun SettingsScreen(
     var showAccessibilityDisclosureDialog by remember { mutableStateOf(false) }
     var hearthEndpoint by remember { mutableStateOf(app.secureKeyManager.getHearthEndpoint()) }
     val hasHearthEndpoint = hearthEndpoint != null
+    var showRemoveAllDialog by remember { mutableStateOf(false) }
+    var removeAllRunning by remember { mutableStateOf(false) }
+
+    // The phone-side half of unpairing, shared by "Unpair" and "Remove all devices".
+    val unpairLocally: () -> Unit = {
+        app.secureKeyManager.clearHearthEndpoint()
+        CustosLive.stop()
+        context.getSharedPreferences("assistant_settings", Context.MODE_PRIVATE)
+            .edit()
+            .remove(HearthChatClient.KEY_SESSION_ID)
+            .apply()
+        hearthEndpoint = null
+        assistantService?.reloadSettings()
+    }
 
     var selectedLanguage by remember { mutableStateOf(settingsManager.voiceLanguage) }
     var downloadedLanguages by remember { mutableStateOf(voskTranscriber.getDownloadedLanguages()) }
@@ -274,12 +291,22 @@ fun SettingsScreen(
                                     )
                                 }
                             }
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.End
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                OutlinedButton(
+                                    enabled = !removeAllRunning,
+                                    onClick = { showRemoveAllDialog = true },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error
+                                    )
+                                ) {
+                                    Text(RemoveAllDevices.Copy.BUTTON)
+                                }
                                 FilledTonalButton(
                                     onClick = {
                                         scope.launch {
@@ -287,14 +314,7 @@ fun SettingsScreen(
                                                 context = context,
                                                 verb = ScaryVerb.HEARTH_UNPAIR_CLEAR
                                             ) {
-                                                app.secureKeyManager.clearHearthEndpoint()
-                                                CustosLive.stop()
-                                                context.getSharedPreferences("assistant_settings", Context.MODE_PRIVATE)
-                                                    .edit()
-                                                    .remove(HearthChatClient.KEY_SESSION_ID)
-                                                    .apply()
-                                                hearthEndpoint = null
-                                                assistantService?.reloadSettings()
+                                                unpairLocally()
                                             }
                                         }
                                     },
@@ -896,6 +916,63 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showRemoveAllDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!removeAllRunning) showRemoveAllDialog = false },
+            title = { Text(RemoveAllDevices.Copy.DIALOG_TITLE) },
+            text = { Text(RemoveAllDevices.Copy.DIALOG_BODY) },
+            confirmButton = {
+                TextButton(
+                    enabled = !removeAllRunning,
+                    onClick = {
+                        scope.launch {
+                            authGate(
+                                context = context,
+                                verb = ScaryVerb.HEARTH_REMOVE_ALL_DEVICES
+                            ) {
+                                val ep = app.secureKeyManager.getHearthEndpoint()
+                                if (ep != null) {
+                                    removeAllRunning = true
+                                    val outcome = try {
+                                        RemoveAllDevices.run(
+                                            DevicesClient(Endpoint(ep.first, ep.second, ep.third)),
+                                            app.secureKeyManager.getDeviceId()
+                                        )
+                                    } finally {
+                                        removeAllRunning = false
+                                    }
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        RemoveAllDevices.Copy.message(outcome),
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
+                                    if (outcome is RemoveAllDevices.Outcome.Done) {
+                                        // The hearth just revoked this phone's credential; drop the
+                                        // device-rails copy of it too, then the hearth pairing.
+                                        DevicePairingStore(context).clear()
+                                        DeviceRailService.stopIfIdle(context)
+                                        unpairLocally()
+                                    }
+                                }
+                                showRemoveAllDialog = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(RemoveAllDevices.Copy.CONFIRM, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !removeAllRunning,
+                    onClick = { showRemoveAllDialog = false }
+                ) {
+                    Text(RemoveAllDevices.Copy.CANCEL)
+                }
+            }
+        )
     }
 
     if (showPairHearthDialog) {
