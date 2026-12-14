@@ -684,7 +684,7 @@ private fun AdvancedTransportItem(
                             ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedDropdown)
                         },
                         modifier = Modifier
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                             .fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
                     )
@@ -793,7 +793,7 @@ private fun AdvancedFormFieldItem(
                         { Text(desc) }
                     },
                     modifier = Modifier
-                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                         .fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                 )
