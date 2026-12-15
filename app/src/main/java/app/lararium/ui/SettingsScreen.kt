@@ -59,6 +59,8 @@ import app.lararium.R
 import app.lararium.hearth.Endpoint
 import app.lararium.hearth.devices.DevicesClient
 import app.lararium.hearth.devices.RemoveAllDevices
+import app.lararium.hearth.settings.ApprovalWindowClient
+import app.lararium.hearth.settings.ApprovalWindowLogic
 import app.lararium.hearth.rails.service.DevicePairingController
 import app.lararium.hearth.rails.service.DevicePairingStore
 import app.lararium.hearth.rails.service.DeviceRailService
@@ -113,6 +115,10 @@ fun SettingsScreen(
     val hasHearthEndpoint = hearthEndpoint != null
     var showRemoveAllDialog by remember { mutableStateOf(false) }
     var removeAllRunning by remember { mutableStateOf(false) }
+    var approvalWindowState by remember {
+        mutableStateOf<ApprovalWindowLogic.State>(ApprovalWindowLogic.State.Loading)
+    }
+    var approvalSaving by remember { mutableStateOf(false) }
 
     // The phone-side half of unpairing, shared by "Unpair" and "Remove all devices".
     val unpairLocally: () -> Unit = {
@@ -187,6 +193,15 @@ fun SettingsScreen(
 
     LaunchedEffect(settingsCategory) {
         settingsScrollState.scrollTo(0)
+    }
+
+    // The hearth answers the approval window on open; a failure leaves the
+    // row honest ("Unavailable") instead of inventing a number.
+    LaunchedEffect(hearthEndpoint) {
+        val ep = hearthEndpoint ?: return@LaunchedEffect
+        approvalWindowState = ApprovalWindowLogic.State.Loading
+        val client = ApprovalWindowClient(Endpoint(ep.first, ep.second, ep.third))
+        approvalWindowState = ApprovalWindowLogic.onFetched(client.fetch())
     }
 
     val voiceLabel = when (voiceInputMethod) {
@@ -289,6 +304,65 @@ fun SettingsScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                            }
+                            // The hearth's approval window (issue #197): shows the value
+                            // the hearth reported; a pick PUTs it and displays whatever the
+                            // server answers — a refusal keeps the old value on screen.
+                            var approvalMenuExpanded by remember { mutableStateOf(false) }
+                            ExposedDropdownMenuBox(
+                                expanded = approvalMenuExpanded,
+                                onExpandedChange = {
+                                    if (!approvalSaving) approvalMenuExpanded = !approvalMenuExpanded
+                                }
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                                        .fillMaxWidth()
+                                ) {
+                                    SettingsItem(
+                                        icon = Icons.Default.Schedule,
+                                        title = ApprovalWindowLogic.Copy.ROW_TITLE,
+                                        subtitle = ApprovalWindowLogic.Copy.label(approvalWindowState),
+                                        onClick = {
+                                            if (!approvalSaving) approvalMenuExpanded = !approvalMenuExpanded
+                                        }
+                                    )
+                                }
+                                ExposedDropdownMenu(
+                                    expanded = approvalMenuExpanded,
+                                    onDismissRequest = { approvalMenuExpanded = false }
+                                ) {
+                                    val knownView =
+                                        (approvalWindowState as? ApprovalWindowLogic.State.Known)?.view
+                                    ApprovalWindowLogic.choicesFor(knownView).forEach { minutes ->
+                                        DropdownMenuItem(
+                                            text = { Text(ApprovalWindowLogic.Copy.choiceLabel(minutes)) },
+                                            enabled = !approvalSaving,
+                                            onClick = {
+                                                approvalMenuExpanded = false
+                                                val ep = hearthEndpoint
+                                                if (ep != null) {
+                                                    approvalSaving = true
+                                                    scope.launch {
+                                                        val client = ApprovalWindowClient(
+                                                            Endpoint(ep.first, ep.second, ep.third)
+                                                        )
+                                                        val result = client.save(minutes * 60)
+                                                        approvalWindowState =
+                                                            ApprovalWindowLogic.onSaved(approvalWindowState, result)
+                                                        approvalSaving = false
+                                                        android.widget.Toast.makeText(
+                                                            context,
+                                                            ApprovalWindowLogic.Copy.saveMessage(result),
+                                                            android.widget.Toast.LENGTH_LONG
+                                                        ).show()
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
                                 }
                             }
                             Column(
