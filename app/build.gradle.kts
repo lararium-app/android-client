@@ -161,7 +161,7 @@ dependencies {
     // JVM unit tests otherwise get android.jar's stubbed org.json (every call
     // throws "not mocked"); this puts the real implementation on the TEST
     // classpath only — the APK keeps the platform one.
-    testImplementation("org.json:json:20260814")
+    testImplementation("org.json:json:20261213")
 
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
