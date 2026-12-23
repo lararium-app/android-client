@@ -21,6 +21,9 @@ jobs:
     name: secrets
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write # upload the gitleaks SARIF on scheduled/manual runs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,6 +51,9 @@ jobs:
 
   deps:
     name: deps
+    # dependency-review diffs a PR's base against its head; scheduled and
+    # manual runs have neither, so the action errors out there.
+    if: github.event_name == 'pull_request'
     # Blocking since the Dependency graph was enabled for this repository
     # (Settings → Code security and analysis). Fails PRs that add
     # high-severity vulnerable dependencies.
