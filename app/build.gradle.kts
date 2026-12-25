@@ -136,7 +136,7 @@ dependencies {
     implementation(libs.androidx.biometric)
     // MainActivity uses registerForActivityResult; Fragment >= 1.3.0 is required (release lintVital),
     // biometric 1.1.0 otherwise drags in 1.2.5.
-    implementation("androidx.fragment:fragment:1.9.1")
+    implementation("androidx.fragment:fragment:1.9.2")
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
@@ -161,7 +161,7 @@ dependencies {
     // JVM unit tests otherwise get android.jar's stubbed org.json (every call
     // throws "not mocked"); this puts the real implementation on the TEST
     // classpath only — the APK keeps the platform one.
-    testImplementation("org.json:json:20260814")
+    testImplementation("org.json:json:20261213")
 
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
